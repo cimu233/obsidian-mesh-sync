@@ -1,0 +1,35 @@
+{
+  "name": "obsidian-mesh-sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "lint": "eslint src",
+    "lint:strict": "eslint src --max-warnings 0",
+    "test": "vitest run",
+    "check": "npm run lint:strict && npm run test && npm run build"
+  },
+  "devDependencies": {
+    "@typescript-eslint/parser": "8.66.0",
+    "@types/node": "24.13.3",
+    "esbuild": "0.28.1",
+    "eslint": "9.39.2",
+    "eslint-plugin-obsidianmd": "0.4.1",
+    "obsidian": "1.13.1",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.66.0",
+    "vitest": "4.1.10"
+  },
+  "overrides": {
+    "@typescript-eslint/eslint-plugin": "8.66.0",
+    "@typescript-eslint/parser": "8.66.0",
+    "@typescript-eslint/type-utils": "8.66.0",
+    "@typescript-eslint/types": "8.66.0",
+    "@typescript-eslint/typescript-estree": "8.66.0",
+    "@typescript-eslint/utils": "8.66.0",
+    "@typescript-eslint/visitor-keys": "8.66.0",
+    "typescript": "5.9.3"
+  }
+}

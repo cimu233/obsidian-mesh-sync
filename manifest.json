@@ -1,0 +1,9 @@
+{
+  "id": "mesh-sync",
+  "name": "Obsidian MeshSync",
+  "version": "0.1.0",
+  "minAppVersion": "1.8.7",
+  "description": "Server-free LAN sync with automatic discovery, encrypted transfer, and sub-second updates.",
+  "author": "Cimu",
+  "isDesktopOnly": true
+}
