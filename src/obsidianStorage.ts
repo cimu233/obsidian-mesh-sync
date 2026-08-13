@@ -1,17 +1,29 @@
 import { normalizePath, type TFile, type Vault } from "obsidian";
 import { arrayBufferToBase64, base64ToBytes, sha256Bytes } from "./webCrypto";
 import type { FileSummary, SyncStorage, TransferredFile } from "./types";
+import { normalizeFilter, pathAllowed } from "./pathFilter";
+import type { SyncPathFilter } from "./types";
 
 export class ObsidianStorage implements SyncStorage {
   constructor(
     private readonly vault: Vault,
-    private readonly ignoredPrefixes: string[],
+    private readonly alwaysIgnoredPrefixes: string[],
+    filter: SyncPathFilter,
     private readonly maxFileBytes: number
-  ) {}
+  ) {
+    this.filter = normalizeFilter(filter);
+  }
+
+  private readonly filter: SyncPathFilter;
 
   isIgnored(path: string): boolean {
     const normalized = normalizePath(path);
-    return this.ignoredPrefixes.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`));
+    if (this.alwaysIgnoredPrefixes.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`))) return true;
+    return !pathAllowed(normalized, this.filter);
+  }
+
+  getFilter(): SyncPathFilter {
+    return { ...this.filter, includedPaths: [...this.filter.includedPaths], excludedPaths: [...this.filter.excludedPaths] };
   }
 
   async listFiles(): Promise<FileSummary[]> {
@@ -46,6 +58,18 @@ export class ObsidianStorage implements SyncStorage {
     } else if (!existing) {
       await this.vault.createBinary(path, arrayBuffer, { mtime: file.mtime });
     }
+  }
+
+  async quarantineFile(path: string, reason: string): Promise<boolean> {
+    if (this.isIgnored(path)) return false;
+    const normalized = normalizePath(path);
+    const existing = this.vault.getAbstractFileByPath(normalized);
+    if (!existing || !this.isFile(existing)) return false;
+    const safeReason = reason.replace(/[^a-z0-9-]/gi, "-").toLowerCase();
+    const destination = normalizePath(`.cimu-lan-sync/quarantine/${Date.now()}-${safeReason}/${normalized}`);
+    await this.ensureParentFolders(destination);
+    await this.vault.rename(existing, destination);
+    return true;
   }
 
   private async ensureParentFolders(path: string): Promise<void> {

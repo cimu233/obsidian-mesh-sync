@@ -3,11 +3,14 @@ import { Platform } from "obsidian";
 import { LineFrameDecoder } from "../protocol";
 import { PROTOCOL_VERSION, type DiscoveryPacket, type SyncMessage, type SyncTransport, type TransportMetrics } from "../types";
 import { signText, verifyText, WebEncryptedCodec } from "../webCrypto";
+import { physicalLanInterfaces, sameIpv4Subnet, type LanInterface } from "../lanNetwork";
 
 async function loadDesktopModules() {
   if (!Platform.isDesktop) throw new Error("Desktop LAN transport is unavailable on mobile");
-  const [dgram, net] = await Promise.all([import("node:dgram"), import("node:net")]);
-  return { dgram: dgram.default, net: net.default };
+  const dgram = require("node:dgram") as typeof import("node:dgram");
+  const net = require("node:net") as typeof import("node:net");
+  const os = require("node:os") as typeof import("node:os");
+  return { dgram, net, os };
 }
 
 type DesktopModules = Awaited<ReturnType<typeof loadDesktopModules>>;
@@ -23,6 +26,7 @@ export interface DesktopTransportOptions {
   tcpPort: number;
   discoveryPort: number;
   multicastGroup: string;
+  lanInterface?: LanInterface;
   discoveryIntervalMs?: number;
   logger?: (message: string, error?: unknown) => void;
 }
@@ -47,6 +51,8 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
   private discoveryTimer: number | null = null;
   private startupTimers: number[] = [];
   private listeningTcpPort = 0;
+  private directedBroadcastAddress: string | null = null;
+  private activeLanInterface: LanInterface | null = null;
   readonly metrics: TransportMetrics = {
     discoveryPacketsSent: 0,
     discoveryPacketsReceived: 0,
@@ -77,9 +83,11 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
 
   async start(): Promise<void> {
     if (this.tcpServer || this.udpSocket) return;
+    this.emit("state", { id: "desktop-lan", label: "Desktop LAN discovery", phase: "starting", detail: "Opening TCP transfer and UDP discovery ports" });
     this.modules = await loadDesktopModules();
     await this.startTcp();
     await this.startDiscovery();
+    this.emit("state", { id: "desktop-lan", label: "Desktop LAN discovery", phase: "scanning", detail: `Scanning on UDP ${this.options.discoveryPort}; transfers use TCP ${this.listeningTcpPort}` });
   }
 
   async stop(): Promise<void> {
@@ -99,12 +107,24 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
     this.tcpServer = null;
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
     this.modules = null;
+    this.activeLanInterface = null;
+    this.directedBroadcastAddress = null;
+    this.emit("state", { id: "desktop-lan", label: "Desktop LAN discovery", phase: "stopped", detail: "Desktop discovery stopped" });
   }
 
   send(peerId: string, message: SyncMessage): boolean {
     const peer = this.peers.get(peerId);
     if (!peer) return false;
     return this.writeMessage(peer.socket, message);
+  }
+
+  async waitForDrain(peerId: string): Promise<void> {
+    const peer = this.peers.get(peerId);
+    if (!peer) return;
+    await this.writeQueues.get(peer.socket);
+    if (!peer.socket.destroyed && peer.socket.writableNeedDrain) {
+      await new Promise<void>((resolve) => peer.socket.once("drain", resolve));
+    }
   }
 
   broadcast(message: SyncMessage): number {
@@ -119,7 +139,8 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
     if (expectedDeviceId && this.peers.has(expectedDeviceId)) return;
     if (this.connecting.has(connectionKey)) return;
     this.connecting.add(connectionKey);
-    const socket = this.modules.net.createConnection({ host: address, port });
+    if (this.activeLanInterface && !sameIpv4Subnet(this.activeLanInterface.address, address, this.activeLanInterface.netmask)) return;
+    const socket = this.modules.net.createConnection({ host: address, port, family: 4, localAddress: this.activeLanInterface?.address });
     this.attachSocket(socket, connectionKey);
     socket.once("connect", () => this.writeHello(socket));
   }
@@ -133,7 +154,7 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
     this.tcpServer.on("error", (error) => this.report("TCP server error", error));
     await new Promise<void>((resolve, reject) => {
       this.tcpServer!.once("error", reject);
-      this.tcpServer!.listen(this.options.tcpPort, "0.0.0.0", () => {
+      this.tcpServer!.listen(this.options.tcpPort, this.options.lanInterface?.address ?? "0.0.0.0", () => {
         this.tcpServer!.off("error", reject);
         const address = this.tcpServer!.address();
         this.listeningTcpPort = typeof address === "object" && address ? address.port : this.options.tcpPort;
@@ -152,7 +173,16 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
       this.udpSocket!.bind(this.options.discoveryPort, () => {
         this.udpSocket!.off("error", reject);
         try {
-          this.udpSocket!.addMembership(this.options.multicastGroup);
+          const localInterface = this.options.lanInterface ?? this.localLanInterface();
+          if (localInterface) {
+            this.activeLanInterface = localInterface;
+            this.directedBroadcastAddress = localInterface.broadcast;
+            this.udpSocket!.setBroadcast(true);
+            this.udpSocket!.setMulticastInterface(localInterface.address);
+            this.udpSocket!.addMembership(this.options.multicastGroup, localInterface.address);
+          } else {
+            this.udpSocket!.addMembership(this.options.multicastGroup);
+          }
           this.udpSocket!.setMulticastTTL(1);
           this.udpSocket!.setMulticastLoopback(true);
           resolve();
@@ -165,6 +195,11 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
       this.startupTimers.push(window.setTimeout(() => void this.announce(), delay));
     }
     this.discoveryTimer = window.setInterval(() => void this.announce(), this.options.discoveryIntervalMs ?? 5000);
+  }
+
+  private localLanInterface(): LanInterface | null {
+    if (!this.modules) return null;
+    return physicalLanInterfaces(this.modules.os.networkInterfaces())[0] ?? null;
   }
 
   private async announce(): Promise<void> {
@@ -180,7 +215,15 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
     };
     const packet: DiscoveryPacket = { ...body, signature: await signText(this.options.key, discoveryBody(body)) };
     const bytes = new TextEncoder().encode(JSON.stringify(packet));
-    this.udpSocket.send(bytes, this.options.discoveryPort, this.options.multicastGroup, (error) => {
+    this.sendDiscoveryPacket(bytes, this.options.multicastGroup, true);
+  }
+
+  private sendDiscoveryPacket(bytes: Uint8Array, address: string, allowBroadcastFallback: boolean): void {
+    this.udpSocket?.send(bytes, this.options.discoveryPort, address, (error) => {
+      if (error && allowBroadcastFallback && this.directedBroadcastAddress) {
+        this.sendDiscoveryPacket(bytes, this.directedBroadcastAddress, false);
+        return;
+      }
       if (error) return this.report("Discovery send failed", error);
       this.metrics.discoveryPacketsSent += 1;
       this.metrics.discoveryBytesSent += bytes.length;
@@ -191,6 +234,7 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
     this.metrics.discoveryPacketsReceived += 1;
     this.metrics.discoveryBytesReceived += message.length;
     try {
+      if (this.activeLanInterface && !sameIpv4Subnet(this.activeLanInterface.address, address, this.activeLanInterface.netmask)) return;
       const packet = JSON.parse(new TextDecoder().decode(message)) as DiscoveryPacket;
       if (packet.type !== "cimu-lan-sync-discovery" || packet.protocol !== PROTOCOL_VERSION) return;
       if (packet.deviceId === this.options.deviceId || packet.vaultId !== this.options.vaultId) return;
@@ -198,7 +242,7 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
       if (Math.abs(Date.now() - packet.sentAt) > 30_000 || !await verifyText(this.options.key, discoveryBody(body), signature)) return;
       if (this.options.deviceId < packet.deviceId) this.connectToPeer(address, packet.tcpPort, packet.deviceId);
     } catch (error) {
-      this.report("Ignored invalid discovery packet", error);
+      this.options.logger?.("Ignored invalid discovery packet", error);
     }
   }
 
@@ -236,6 +280,7 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
       if (peerId && this.peers.get(peerId)?.socket === socket) {
         this.peers.delete(peerId);
         this.emit("peerDisconnected", peerId);
+        if (this.peers.size === 0) this.emit("state", { id: "desktop-lan", label: "Desktop LAN discovery", phase: "scanning", detail: `Scanning on UDP ${this.options.discoveryPort}; transfers use TCP ${this.listeningTcpPort}` });
       }
     });
   }
@@ -249,7 +294,8 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
     if (!existing) {
       this.peers.set(peerId, { socket, deviceName });
       this.connecting.delete(peerId);
-      this.emit("peerConnected", peerId, deviceName);
+      this.emit("peerConnected", peerId, deviceName, { transport: "desktop-lan", address: socket.remoteAddress });
+      this.emit("state", { id: "desktop-lan", label: "Desktop LAN discovery", phase: "connected", detail: `Connected to ${deviceName}`, address: socket.remoteAddress });
     }
   }
 
@@ -279,5 +325,7 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
 
   private report(message: string, error?: unknown): void {
     this.options.logger?.(message, error);
+    const detail = error instanceof Error ? `${message}: ${error.message}` : message;
+    this.emit("state", { id: "desktop-lan", label: "Desktop LAN discovery", phase: "error", detail });
   }
 }

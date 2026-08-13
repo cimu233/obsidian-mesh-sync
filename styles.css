@@ -1,0 +1,30 @@
+.mesh-sync-panel { padding: 16px; }
+.mesh-sync-header, .mesh-sync-section-heading, .mesh-sync-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mesh-sync-header h2, .mesh-sync-section h3, .mesh-sync-card h3 { margin: 0; }
+.mesh-sync-card, .mesh-sync-section, .mesh-sync-warning { margin: 12px 0; padding: 14px; border: 1px solid var(--background-modifier-border); border-radius: 10px; background: var(--background-secondary); }
+.mesh-sync-current { border-left: 4px solid var(--interactive-accent); }
+.mesh-sync-section-heading { margin-bottom: 10px; }
+.mesh-sync-muted, .mesh-sync-time, .mesh-sync-empty { color: var(--text-muted); font-size: var(--font-ui-small); }
+.mesh-sync-badge { padding: 3px 8px; border-radius: 999px; background: var(--background-modifier-hover); font-size: var(--font-ui-smaller); text-transform: capitalize; white-space: nowrap; }
+.mesh-sync-badge.is-connected, .mesh-sync-badge.is-listening, .mesh-sync-ok { color: var(--text-success); }
+.mesh-sync-badge.is-failed, .mesh-sync-badge.is-error, .mesh-sync-error { color: var(--text-error); }
+.mesh-sync-badge.is-scanning, .mesh-sync-badge.is-connecting, .mesh-sync-badge.is-authenticating, .mesh-sync-badge.is-reconnecting { color: var(--text-accent); }
+.mesh-sync-actions { display: flex; gap: 8px; margin-top: 12px; }
+.mesh-sync-row, .mesh-sync-transfer, .mesh-sync-activity { position: relative; padding: 10px 0; border-top: 1px solid var(--background-modifier-border); }
+.mesh-sync-row:first-of-type, .mesh-sync-transfer:first-of-type, .mesh-sync-activity:first-of-type { border-top: 0; }
+.mesh-sync-transfer progress { width: 100%; margin: 8px 0; }
+.mesh-sync-path { margin-top: 4px; overflow-wrap: anywhere; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
+.mesh-sync-activity-label { min-width: 0; overflow-wrap: anywhere; }
+.mesh-sync-time { display: block; margin-top: 5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mesh-sync-warning { border-color: var(--color-orange); background: rgba(var(--color-orange-rgb), 0.08); }
+.mesh-sync-warning p { margin-bottom: 0; }
+.mesh-sync-mode-safe { margin-top: 10px; color: var(--text-success); font-weight: var(--font-semibold); }
+.mesh-sync-qr-host { display: flex; justify-content: center; padding: 16px; }
+.mesh-sync-qr-host img { width: min(320px, 100%); border-radius: 8px; background: white; }
+.mesh-sync-pair-details { margin: 10px 0; color: var(--text-muted); overflow-wrap: anywhere; }
+.mesh-sync-setting-empty { padding: 0 12px 12px; }
+@media (max-width: 420px) {
+  .mesh-sync-panel { padding: 10px; }
+  .mesh-sync-header, .mesh-sync-section-heading, .mesh-sync-row { align-items: flex-start; flex-wrap: wrap; }
+  .mesh-sync-actions { flex-wrap: wrap; }
+}
