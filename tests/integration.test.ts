@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { deriveKey, sha256 } from "../src/crypto";
 import { SyncEngine } from "../src/syncEngine";
 import { DesktopLanTransport } from "../src/transport/desktopLanTransport";
 import type { FileSummary, SyncStorage, TransferredFile } from "../src/types";
+import { arrayBufferToBase64, deriveWebKey, sha256Bytes } from "../src/webCrypto";
 
 class MemoryStorage implements SyncStorage {
   readonly files = new Map<string, TransferredFile>();
@@ -19,14 +19,14 @@ class MemoryStorage implements SyncStorage {
     this.files.set(file.path, { ...file });
   }
 
-  setText(path: string, text: string, mtime = Date.now()): void {
-    const content = Buffer.from(text, "utf8");
+  async setText(path: string, text: string, mtime = Date.now()): Promise<void> {
+    const content = new TextEncoder().encode(text);
     this.files.set(path, {
       path,
       size: content.length,
       mtime,
-      sha256: sha256(content),
-      contentBase64: content.toString("base64")
+      sha256: await sha256Bytes(content),
+      contentBase64: arrayBufferToBase64(content.buffer)
     });
   }
 }
@@ -42,7 +42,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<numb
 
 describe("two desktop peers", () => {
   it("auto-discovers and pushes a changed file within one second", async () => {
-    const key = deriveKey("integration shared key 1234");
+    const key = await deriveWebKey("integration shared key 1234");
     const discoveryPort = 45000 + (process.pid % 1000);
     const common = {
       key,
@@ -63,7 +63,7 @@ describe("two desktop peers", () => {
       await engineB.start();
       await engineA.start();
       const discoveryMs = await waitFor(() => transportA.peerCount === 1 && transportB.peerCount === 1);
-      storageA.setText("即時測試.md", "hello from Mac");
+      await storageA.setText("即時測試.md", "hello from Mac");
       const changedAt = performance.now();
       engineA.notifyLocalChange("即時測試.md");
       await waitFor(() => storageB.files.get("即時測試.md")?.sha256 === storageA.files.get("即時測試.md")?.sha256);
@@ -80,7 +80,7 @@ describe("two desktop peers", () => {
   }, 10_000);
 
   it("catches up a peer that joins with an empty vault", async () => {
-    const key = deriveKey("integration shared key 5678");
+    const key = await deriveWebKey("integration shared key 5678");
     const discoveryPort = 46000 + (process.pid % 1000);
     const common = {
       key,
@@ -94,7 +94,7 @@ describe("two desktop peers", () => {
     const transportB = new DesktopLanTransport({ ...common, deviceId: "device-b", deviceName: "Home PC" });
     const storageA = new MemoryStorage();
     const storageB = new MemoryStorage();
-    storageA.setText("history/older-note.md", "already present on the current device", Date.now() - 10_000);
+    await storageA.setText("history/older-note.md", "already present on the current device", Date.now() - 10_000);
     const engineA = new SyncEngine(transportA, storageA, { deviceId: "device-a", debounceMs: 80, maxFileBytes: 1024 * 1024 });
     const engineB = new SyncEngine(transportB, storageB, { deviceId: "device-b", debounceMs: 80, maxFileBytes: 1024 * 1024 });
 

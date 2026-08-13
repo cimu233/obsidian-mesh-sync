@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { deriveKey } from "../src/crypto";
 import { DesktopLanTransport } from "../src/transport/desktopLanTransport";
+import { deriveWebKey } from "../src/webCrypto";
 
 describe("idle network traffic", () => {
   it("uses a small startup burst followed by one discovery packet every five seconds", async () => {
-    const key = deriveKey("traffic check shared key 1234");
+    const key = await deriveWebKey("traffic check shared key 1234");
     const discoveryPort = 47000 + (process.pid % 1000);
     const common = {
       key,

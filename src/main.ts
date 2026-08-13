@@ -137,16 +137,12 @@ export default class LanSyncPlugin extends Plugin {
       return this.mobileTransport;
     }
 
-    const [{ deriveKey, deriveVaultId }, { DesktopLanTransport }] = await Promise.all([
-      import("./crypto"),
-      import("./transport/desktopLanTransport")
-    ]);
-    const desktopKey = deriveKey(this.settings.syncKey);
+    const { DesktopLanTransport } = await import("./transport/desktopLanTransport");
     const desktopTransport = new DesktopLanTransport({
       deviceId: this.settings.deviceId,
       deviceName: this.settings.deviceName,
-      vaultId: deriveVaultId(desktopKey, vaultName),
-      key: desktopKey,
+      vaultId: common.vaultId,
+      key: webKey,
       tcpPort: this.settings.tcpPort,
       discoveryPort: this.settings.discoveryPort,
       multicastGroup: this.settings.multicastGroup,

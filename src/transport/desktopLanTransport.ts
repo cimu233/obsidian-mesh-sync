@@ -1,21 +1,25 @@
-import type dgram from "node:dgram";
-import type net from "node:net";
-import type { Buffer as NodeBuffer } from "node:buffer";
-import { EncryptedCodec, signDiscovery, verifyDiscovery } from "../crypto";
 import { SimpleEventEmitter } from "../events";
+import { Platform } from "obsidian";
 import { LineFrameDecoder } from "../protocol";
 import { PROTOCOL_VERSION, type DiscoveryPacket, type SyncMessage, type SyncTransport, type TransportMetrics } from "../types";
+import { signText, verifyText, WebEncryptedCodec } from "../webCrypto";
 
-declare const require: NodeJS.Require;
-const dgramModule = require("node:dgram") as typeof import("node:dgram");
-const netModule = require("node:net") as typeof import("node:net");
-const { Buffer: DesktopBuffer } = require("node:buffer") as typeof import("node:buffer");
+async function loadDesktopModules() {
+  if (!Platform.isDesktop) throw new Error("Desktop LAN transport is unavailable on mobile");
+  const [dgram, net] = await Promise.all([import("node:dgram"), import("node:net")]);
+  return { dgram: dgram.default, net: net.default };
+}
+
+type DesktopModules = Awaited<ReturnType<typeof loadDesktopModules>>;
+type TcpSocket = ReturnType<DesktopModules["net"]["createConnection"]>;
+type TcpServer = ReturnType<DesktopModules["net"]["createServer"]>;
+type UdpSocket = ReturnType<DesktopModules["dgram"]["createSocket"]>;
 
 export interface DesktopTransportOptions {
   deviceId: string;
   deviceName: string;
   vaultId: string;
-  key: NodeBuffer;
+  key: CryptoKey;
   tcpPort: number;
   discoveryPort: number;
   multicastGroup: string;
@@ -24,18 +28,24 @@ export interface DesktopTransportOptions {
 }
 
 interface PeerConnection {
-  socket: net.Socket;
+  socket: TcpSocket;
   deviceName: string;
 }
 
+function discoveryBody(packet: Omit<DiscoveryPacket, "signature">): string {
+  return [packet.type, packet.protocol, packet.deviceId, packet.deviceName, packet.vaultId, packet.tcpPort, packet.sentAt].join("|");
+}
+
 export class DesktopLanTransport extends SimpleEventEmitter implements SyncTransport {
-  private readonly codec: EncryptedCodec;
+  private readonly codec: WebEncryptedCodec;
   private readonly peers = new Map<string, PeerConnection>();
   private readonly connecting = new Set<string>();
-  private tcpServer: net.Server | null = null;
-  private udpSocket: dgram.Socket | null = null;
-  private discoveryTimer: ReturnType<typeof setInterval> | null = null;
-  private startupTimers: ReturnType<typeof setTimeout>[] = [];
+  private readonly writeQueues = new WeakMap<TcpSocket, Promise<void>>();
+  private modules: DesktopModules | null = null;
+  private tcpServer: TcpServer | null = null;
+  private udpSocket: UdpSocket | null = null;
+  private discoveryTimer: number | null = null;
+  private startupTimers: number[] = [];
   private listeningTcpPort = 0;
   readonly metrics: TransportMetrics = {
     discoveryPacketsSent: 0,
@@ -54,7 +64,7 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
 
   constructor(private readonly options: DesktopTransportOptions) {
     super();
-    this.codec = new EncryptedCodec(options.key);
+    this.codec = new WebEncryptedCodec(options.key);
   }
 
   get tcpPort(): number {
@@ -67,14 +77,15 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
 
   async start(): Promise<void> {
     if (this.tcpServer || this.udpSocket) return;
+    this.modules = await loadDesktopModules();
     await this.startTcp();
     await this.startDiscovery();
   }
 
   async stop(): Promise<void> {
-    if (this.discoveryTimer) clearInterval(this.discoveryTimer);
+    if (this.discoveryTimer) window.clearInterval(this.discoveryTimer);
     this.discoveryTimer = null;
-    for (const timer of this.startupTimers) clearTimeout(timer);
+    for (const timer of this.startupTimers) window.clearTimeout(timer);
     this.startupTimers = [];
     for (const peer of this.peers.values()) peer.socket.destroy();
     this.peers.clear();
@@ -87,6 +98,7 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
     const server = this.tcpServer;
     this.tcpServer = null;
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    this.modules = null;
   }
 
   send(peerId: string, message: SyncMessage): boolean {
@@ -102,17 +114,19 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
   }
 
   connectToPeer(address: string, port: number, expectedDeviceId?: string): void {
+    if (!this.modules) return;
     const connectionKey = expectedDeviceId ?? `${address}:${port}`;
     if (expectedDeviceId && this.peers.has(expectedDeviceId)) return;
     if (this.connecting.has(connectionKey)) return;
     this.connecting.add(connectionKey);
-    const socket = netModule.createConnection({ host: address, port });
+    const socket = this.modules.net.createConnection({ host: address, port });
     this.attachSocket(socket, connectionKey);
     socket.once("connect", () => this.writeHello(socket));
   }
 
   private async startTcp(): Promise<void> {
-    this.tcpServer = netModule.createServer((socket) => {
+    if (!this.modules) throw new Error("Desktop network modules are unavailable");
+    this.tcpServer = this.modules.net.createServer((socket) => {
       this.attachSocket(socket);
       this.writeHello(socket);
     });
@@ -129,9 +143,10 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
   }
 
   private async startDiscovery(): Promise<void> {
-    this.udpSocket = dgramModule.createSocket({ type: "udp4", reuseAddr: true });
+    if (!this.modules) throw new Error("Desktop network modules are unavailable");
+    this.udpSocket = this.modules.dgram.createSocket({ type: "udp4", reuseAddr: true });
     this.udpSocket.on("error", (error) => this.report("UDP discovery error", error));
-    this.udpSocket.on("message", (message, remote) => this.handleDiscovery(message, remote.address));
+    this.udpSocket.on("message", (message, remote) => void this.handleDiscovery(message, remote.address));
     await new Promise<void>((resolve, reject) => {
       this.udpSocket!.once("error", reject);
       this.udpSocket!.bind(this.options.discoveryPort, () => {
@@ -147,12 +162,12 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
       });
     });
     for (const delay of [0, 250, 1000]) {
-      this.startupTimers.push(setTimeout(() => this.announce(), delay));
+      this.startupTimers.push(window.setTimeout(() => void this.announce(), delay));
     }
-    this.discoveryTimer = setInterval(() => this.announce(), this.options.discoveryIntervalMs ?? 5000);
+    this.discoveryTimer = window.setInterval(() => void this.announce(), this.options.discoveryIntervalMs ?? 5000);
   }
 
-  private announce(): void {
+  private async announce(): Promise<void> {
     if (!this.udpSocket) return;
     const body: Omit<DiscoveryPacket, "signature"> = {
       type: "cimu-lan-sync-discovery",
@@ -163,7 +178,8 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
       tcpPort: this.listeningTcpPort,
       sentAt: Date.now()
     };
-    const bytes = DesktopBuffer.from(JSON.stringify(signDiscovery(body, this.options.key)), "utf8");
+    const packet: DiscoveryPacket = { ...body, signature: await signText(this.options.key, discoveryBody(body)) };
+    const bytes = new TextEncoder().encode(JSON.stringify(packet));
     this.udpSocket.send(bytes, this.options.discoveryPort, this.options.multicastGroup, (error) => {
       if (error) return this.report("Discovery send failed", error);
       this.metrics.discoveryPacketsSent += 1;
@@ -171,45 +187,47 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
     });
   }
 
-  private handleDiscovery(message: NodeBuffer, address: string): void {
+  private async handleDiscovery(message: Uint8Array, address: string): Promise<void> {
     this.metrics.discoveryPacketsReceived += 1;
     this.metrics.discoveryBytesReceived += message.length;
     try {
-      const packet = JSON.parse(message.toString("utf8")) as DiscoveryPacket;
+      const packet = JSON.parse(new TextDecoder().decode(message)) as DiscoveryPacket;
       if (packet.type !== "cimu-lan-sync-discovery" || packet.protocol !== PROTOCOL_VERSION) return;
       if (packet.deviceId === this.options.deviceId || packet.vaultId !== this.options.vaultId) return;
-      if (Math.abs(Date.now() - packet.sentAt) > 30_000 || !verifyDiscovery(packet, this.options.key)) return;
+      const { signature, ...body } = packet;
+      if (Math.abs(Date.now() - packet.sentAt) > 30_000 || !await verifyText(this.options.key, discoveryBody(body), signature)) return;
       if (this.options.deviceId < packet.deviceId) this.connectToPeer(address, packet.tcpPort, packet.deviceId);
     } catch (error) {
       this.report("Ignored invalid discovery packet", error);
     }
   }
 
-  private attachSocket(socket: net.Socket, connectionKey?: string): void {
+  private attachSocket(socket: TcpSocket, connectionKey?: string): void {
     const decoder = new LineFrameDecoder();
     let peerId: string | null = null;
+    let decodeQueue = Promise.resolve();
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 10_000);
     socket.on("data", (chunk) => {
       this.metrics.tcpBytesReceived += chunk.length;
-      try {
-        for (const frame of decoder.push(chunk)) {
+      for (const frame of decoder.push(chunk)) {
+        decodeQueue = decodeQueue.then(async () => {
           this.metrics.tcpFramesReceived += 1;
-          const message = this.codec.decode(frame);
+          const message = await this.codec.decode(new TextDecoder().decode(frame));
           if (message.type === "hello") {
             if (message.protocol !== PROTOCOL_VERSION || message.vaultId !== this.options.vaultId || message.deviceId === this.options.deviceId) {
               socket.destroy();
               return;
             }
             peerId = message.deviceId;
-            if (!this.registerPeer(message.deviceId, message.deviceName, socket)) return;
+            this.registerPeer(message.deviceId, message.deviceName, socket);
           } else if (peerId) {
             this.emit("message", peerId, message);
           }
-        }
-      } catch (error) {
-        this.report("Rejected invalid encrypted frame", error);
-        socket.destroy();
+        }).catch((error: unknown) => {
+          this.report("Rejected invalid encrypted frame", error);
+          socket.destroy();
+        });
       }
     });
     socket.on("error", (error) => this.report("Peer socket error", error));
@@ -222,21 +240,20 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
     });
   }
 
-  private registerPeer(peerId: string, deviceName: string, socket: net.Socket): boolean {
+  private registerPeer(peerId: string, deviceName: string, socket: TcpSocket): void {
     const existing = this.peers.get(peerId);
     if (existing && existing.socket !== socket) {
       socket.destroy();
-      return false;
+      return;
     }
     if (!existing) {
       this.peers.set(peerId, { socket, deviceName });
       this.connecting.delete(peerId);
       this.emit("peerConnected", peerId, deviceName);
     }
-    return true;
   }
 
-  private writeHello(socket: net.Socket): void {
+  private writeHello(socket: TcpSocket): void {
     this.writeMessage(socket, {
       type: "hello",
       protocol: PROTOCOL_VERSION,
@@ -246,12 +263,17 @@ export class DesktopLanTransport extends SimpleEventEmitter implements SyncTrans
     });
   }
 
-  private writeMessage(socket: net.Socket, message: SyncMessage): boolean {
+  private writeMessage(socket: TcpSocket, message: SyncMessage): boolean {
     if (socket.destroyed) return false;
-    const frame = this.codec.encode(message);
-    this.metrics.tcpFramesSent += 1;
-    this.metrics.tcpBytesSent += frame.length;
-    socket.write(frame);
+    const previous = this.writeQueues.get(socket) ?? Promise.resolve();
+    const next = previous.then(async () => {
+      const frame = new TextEncoder().encode(`${await this.codec.encode(message)}\n`);
+      if (socket.destroyed) return;
+      this.metrics.tcpFramesSent += 1;
+      this.metrics.tcpBytesSent += frame.length;
+      socket.write(frame);
+    }).catch((error: unknown) => this.report("Could not write encrypted frame", error));
+    this.writeQueues.set(socket, next);
     return true;
   }
 

@@ -54,6 +54,18 @@ export async function deriveWebVaultId(key: CryptoKey, vaultName: string): Promi
   return (await sha256Bytes(input)).slice(0, 24);
 }
 
+export async function signText(key: CryptoKey, value: string): Promise<string> {
+  const rawKey = await crypto.subtle.exportKey("raw", key);
+  const hmacKey = await crypto.subtle.importKey("raw", rawKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return arrayBufferToBase64(await crypto.subtle.sign("HMAC", hmacKey, new TextEncoder().encode(value)));
+}
+
+export async function verifyText(key: CryptoKey, value: string, signature: string): Promise<boolean> {
+  const rawKey = await crypto.subtle.exportKey("raw", key);
+  const hmacKey = await crypto.subtle.importKey("raw", rawKey, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  return crypto.subtle.verify("HMAC", hmacKey, base64ToBytes(signature), new TextEncoder().encode(value));
+}
+
 interface WebEnvelope {
   iv: string;
   data: string;

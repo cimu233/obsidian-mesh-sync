@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { sha256 } from "../src/crypto";
 import { SyncEngine } from "../src/syncEngine";
 import { DesktopWebSocketTransport, MobileWebSocketTransport } from "../src/transport/webSocketTransport";
 import type { FileSummary, SyncStorage, TransferredFile } from "../src/types";
-import { deriveWebKey, deriveWebVaultId } from "../src/webCrypto";
+import { arrayBufferToBase64, deriveWebKey, deriveWebVaultId, sha256Bytes } from "../src/webCrypto";
 
 class MemoryStorage implements SyncStorage {
   readonly files = new Map<string, TransferredFile>();
@@ -20,14 +19,14 @@ class MemoryStorage implements SyncStorage {
     this.files.set(file.path, { ...file });
   }
 
-  setText(path: string, text: string, mtime = Date.now()): void {
-    const content = Buffer.from(text, "utf8");
+  async setText(path: string, text: string, mtime = Date.now()): Promise<void> {
+    const content = new TextEncoder().encode(text);
     this.files.set(path, {
       path,
       size: content.length,
       mtime,
-      sha256: sha256(content),
-      contentBase64: content.toString("base64")
+      sha256: await sha256Bytes(content),
+      contentBase64: arrayBufferToBase64(content.buffer)
     });
   }
 }
@@ -68,19 +67,19 @@ describe("mobile to desktop LAN bridge", () => {
       await mobileEngine.start();
       await waitFor(() => desktopTransport.peerCount === 1 && mobileTransport?.peerCount === 1);
 
-      phoneStorage.setText("phone-live.md", "saved on phone");
+      await phoneStorage.setText("phone-live.md", "saved on phone");
       const liveStarted = performance.now();
       mobileEngine.notifyLocalChange("phone-live.md");
       await waitFor(() => desktopStorage.files.get("phone-live.md")?.sha256 === phoneStorage.files.get("phone-live.md")?.sha256);
       const liveSyncMs = performance.now() - liveStarted;
       expect(liveSyncMs).toBeLessThan(1000);
 
-      desktopStorage.setText("desktop-live.md", "saved on desktop");
+      await desktopStorage.setText("desktop-live.md", "saved on desktop");
       desktopEngine.notifyLocalChange("desktop-live.md");
       await waitFor(() => phoneStorage.files.get("desktop-live.md")?.sha256 === desktopStorage.files.get("desktop-live.md")?.sha256);
 
       await mobileEngine.stop();
-      phoneStorage.setText("phone-live.md", "edited away from home", Date.now() + 1000);
+      await phoneStorage.setText("phone-live.md", "edited away from home", Date.now() + 1000);
       expect(desktopStorage.files.get("phone-live.md")?.sha256).not.toBe(phoneStorage.files.get("phone-live.md")?.sha256);
       const reconnectStarted = performance.now();
       await mobileEngine.start();

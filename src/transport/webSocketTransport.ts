@@ -172,7 +172,7 @@ export class MobileWebSocketTransport extends SimpleEventEmitter implements Sync
   readonly metrics = createMetrics();
   private readonly codec: WebEncryptedCodec;
   private socket: WebSocket | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectTimer: number | null = null;
   private reconnectDelayMs: number;
   private active = false;
   private peerId: string | null = null;
@@ -194,7 +194,7 @@ export class MobileWebSocketTransport extends SimpleEventEmitter implements Sync
 
   async stop(): Promise<void> {
     this.active = false;
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     const socket = this.socket;
     this.socket = null;
@@ -204,7 +204,7 @@ export class MobileWebSocketTransport extends SimpleEventEmitter implements Sync
 
   reconnectNow(): void {
     if (!this.active || this.socket?.readyState === WebSocket.OPEN || this.socket?.readyState === WebSocket.CONNECTING) return;
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.connectNow();
   }
@@ -257,7 +257,7 @@ export class MobileWebSocketTransport extends SimpleEventEmitter implements Sync
 
   private scheduleReconnect(): void {
     if (!this.active || this.reconnectTimer) return;
-    this.reconnectTimer = setTimeout(() => {
+    this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.connectNow();
     }, this.reconnectDelayMs);

@@ -41,6 +41,12 @@ npm install
 npm run check
 ```
 
-Obsidian 發佈檔案為 `main.js`、`manifest.json` 與 `versions.json`。
+Obsidian Release 附件為 `main.js` 與 `manifest.json`；`versions.json` 保留在倉庫中供版本相容性記錄使用。
 
-The Obsidian release artifacts are `main.js`, `manifest.json`, and `versions.json`.
+The Obsidian release attachments are `main.js` and `manifest.json`; `versions.json` remains in the repository as the compatibility record.
+
+## 授權 / License
+
+MeshSync 依照 [GNU General Public License v3.0](LICENSE) 發佈。
+
+MeshSync is released under the [GNU General Public License v3.0](LICENSE).

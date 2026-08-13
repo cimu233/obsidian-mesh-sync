@@ -10,7 +10,7 @@ export interface SyncEngineOptions {
 }
 
 export class SyncEngine extends SimpleEventEmitter {
-  private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pending = new Map<string, number>();
   private readonly suppressNextHash = new Map<string, string>();
   private started = false;
 
@@ -36,15 +36,15 @@ export class SyncEngine extends SimpleEventEmitter {
     this.transport.off("peerConnected", this.onPeerConnected);
     this.transport.off("peerDisconnected", this.onPeerDisconnected);
     this.transport.off("message", this.onMessage);
-    for (const timer of this.pending.values()) clearTimeout(timer);
+    for (const timer of this.pending.values()) window.clearTimeout(timer);
     this.pending.clear();
     await this.transport.stop();
   }
 
   notifyLocalChange(path: string): void {
     const previous = this.pending.get(path);
-    if (previous) clearTimeout(previous);
-    this.pending.set(path, setTimeout(() => {
+    if (previous) window.clearTimeout(previous);
+    this.pending.set(path, window.setTimeout(() => {
       this.pending.delete(path);
       void this.pushLocalFile(path);
     }, this.options.debounceMs));
