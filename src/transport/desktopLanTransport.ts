@@ -1,15 +1,21 @@
-import dgram from "node:dgram";
-import net from "node:net";
-import { EventEmitter } from "node:events";
+import type dgram from "node:dgram";
+import type net from "node:net";
+import type { Buffer as NodeBuffer } from "node:buffer";
 import { EncryptedCodec, signDiscovery, verifyDiscovery } from "../crypto";
+import { SimpleEventEmitter } from "../events";
 import { LineFrameDecoder } from "../protocol";
-import { PROTOCOL_VERSION, type DiscoveryPacket, type SyncMessage, type TransportMetrics } from "../types";
+import { PROTOCOL_VERSION, type DiscoveryPacket, type SyncMessage, type SyncTransport, type TransportMetrics } from "../types";
+
+declare const require: NodeJS.Require;
+const dgramModule = require("node:dgram") as typeof import("node:dgram");
+const netModule = require("node:net") as typeof import("node:net");
+const { Buffer: DesktopBuffer } = require("node:buffer") as typeof import("node:buffer");
 
 export interface DesktopTransportOptions {
   deviceId: string;
   deviceName: string;
   vaultId: string;
-  key: Buffer;
+  key: NodeBuffer;
   tcpPort: number;
   discoveryPort: number;
   multicastGroup: string;
@@ -22,14 +28,14 @@ interface PeerConnection {
   deviceName: string;
 }
 
-export class DesktopLanTransport extends EventEmitter {
+export class DesktopLanTransport extends SimpleEventEmitter implements SyncTransport {
   private readonly codec: EncryptedCodec;
   private readonly peers = new Map<string, PeerConnection>();
   private readonly connecting = new Set<string>();
   private tcpServer: net.Server | null = null;
   private udpSocket: dgram.Socket | null = null;
-  private discoveryTimer: NodeJS.Timeout | null = null;
-  private startupTimers: NodeJS.Timeout[] = [];
+  private discoveryTimer: ReturnType<typeof setInterval> | null = null;
+  private startupTimers: ReturnType<typeof setTimeout>[] = [];
   private listeningTcpPort = 0;
   readonly metrics: TransportMetrics = {
     discoveryPacketsSent: 0,
@@ -39,7 +45,11 @@ export class DesktopLanTransport extends EventEmitter {
     tcpFramesSent: 0,
     tcpFramesReceived: 0,
     tcpBytesSent: 0,
-    tcpBytesReceived: 0
+    tcpBytesReceived: 0,
+    webSocketFramesSent: 0,
+    webSocketFramesReceived: 0,
+    webSocketBytesSent: 0,
+    webSocketBytesReceived: 0
   };
 
   constructor(private readonly options: DesktopTransportOptions) {
@@ -96,13 +106,13 @@ export class DesktopLanTransport extends EventEmitter {
     if (expectedDeviceId && this.peers.has(expectedDeviceId)) return;
     if (this.connecting.has(connectionKey)) return;
     this.connecting.add(connectionKey);
-    const socket = net.createConnection({ host: address, port });
+    const socket = netModule.createConnection({ host: address, port });
     this.attachSocket(socket, connectionKey);
     socket.once("connect", () => this.writeHello(socket));
   }
 
   private async startTcp(): Promise<void> {
-    this.tcpServer = net.createServer((socket) => {
+    this.tcpServer = netModule.createServer((socket) => {
       this.attachSocket(socket);
       this.writeHello(socket);
     });
@@ -119,7 +129,7 @@ export class DesktopLanTransport extends EventEmitter {
   }
 
   private async startDiscovery(): Promise<void> {
-    this.udpSocket = dgram.createSocket({ type: "udp4", reuseAddr: true });
+    this.udpSocket = dgramModule.createSocket({ type: "udp4", reuseAddr: true });
     this.udpSocket.on("error", (error) => this.report("UDP discovery error", error));
     this.udpSocket.on("message", (message, remote) => this.handleDiscovery(message, remote.address));
     await new Promise<void>((resolve, reject) => {
@@ -153,7 +163,7 @@ export class DesktopLanTransport extends EventEmitter {
       tcpPort: this.listeningTcpPort,
       sentAt: Date.now()
     };
-    const bytes = Buffer.from(JSON.stringify(signDiscovery(body, this.options.key)), "utf8");
+    const bytes = DesktopBuffer.from(JSON.stringify(signDiscovery(body, this.options.key)), "utf8");
     this.udpSocket.send(bytes, this.options.discoveryPort, this.options.multicastGroup, (error) => {
       if (error) return this.report("Discovery send failed", error);
       this.metrics.discoveryPacketsSent += 1;
@@ -161,7 +171,7 @@ export class DesktopLanTransport extends EventEmitter {
     });
   }
 
-  private handleDiscovery(message: Buffer, address: string): void {
+  private handleDiscovery(message: NodeBuffer, address: string): void {
     this.metrics.discoveryPacketsReceived += 1;
     this.metrics.discoveryBytesReceived += message.length;
     try {

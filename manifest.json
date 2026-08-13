@@ -1,9 +1,9 @@
 {
   "id": "mesh-sync",
   "name": "MeshSync",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minAppVersion": "1.8.7",
   "description": "Server-free LAN sync with automatic discovery, encrypted transfer, and sub-second updates.",
   "author": "Cimu",
-  "isDesktopOnly": true
+  "isDesktopOnly": false
 }

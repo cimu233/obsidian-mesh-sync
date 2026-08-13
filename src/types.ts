@@ -5,6 +5,8 @@ export interface LanSyncSettings {
   deviceId: string;
   deviceName: string;
   syncKey: string;
+  desktopHost: string;
+  webSocketPort: number;
   tcpPort: number;
   discoveryPort: number;
   multicastGroup: string;
@@ -56,4 +58,23 @@ export interface TransportMetrics {
   tcpFramesReceived: number;
   tcpBytesSent: number;
   tcpBytesReceived: number;
+  webSocketFramesSent: number;
+  webSocketFramesReceived: number;
+  webSocketBytesSent: number;
+  webSocketBytesReceived: number;
+}
+
+export type TransportEvent = "peerConnected" | "peerDisconnected" | "message";
+
+export interface SyncTransport {
+  readonly metrics: TransportMetrics;
+  readonly peerCount: number;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  send(peerId: string, message: SyncMessage): boolean;
+  broadcast(message: SyncMessage): number;
+  on(event: "peerConnected", listener: (peerId: string, deviceName: string) => void): this;
+  on(event: "peerDisconnected", listener: (peerId: string) => void): this;
+  on(event: "message", listener: (peerId: string, message: SyncMessage) => void): this;
+  off(event: TransportEvent, listener: (...args: never[]) => void): this;
 }

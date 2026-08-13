@@ -1,5 +1,5 @@
 import { normalizePath, type TFile, type Vault } from "obsidian";
-import { sha256 } from "./crypto";
+import { arrayBufferToBase64, base64ToBytes, sha256Bytes } from "./webCrypto";
 import type { FileSummary, SyncStorage, TransferredFile } from "./types";
 
 export class ObsidianStorage implements SyncStorage {
@@ -24,13 +24,13 @@ export class ObsidianStorage implements SyncStorage {
     if (this.isIgnored(path)) return null;
     const abstract = this.vault.getAbstractFileByPath(normalizePath(path));
     if (!abstract || !this.isFile(abstract) || abstract.stat.size > this.maxFileBytes) return null;
-    const content = Buffer.from(await this.vault.readBinary(abstract));
+    const content = await this.vault.readBinary(abstract);
     return {
       path: abstract.path,
-      size: content.length,
+      size: content.byteLength,
       mtime: abstract.stat.mtime,
-      sha256: sha256(content),
-      contentBase64: content.toString("base64")
+      sha256: await sha256Bytes(content),
+      contentBase64: arrayBufferToBase64(content)
     };
   }
 
@@ -38,8 +38,8 @@ export class ObsidianStorage implements SyncStorage {
     if (this.isIgnored(file.path)) return;
     const path = normalizePath(file.path);
     await this.ensureParentFolders(path);
-    const content = Buffer.from(file.contentBase64, "base64");
-    const arrayBuffer = content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength);
+    const content = base64ToBytes(file.contentBase64);
+    const arrayBuffer = content.buffer;
     const existing = this.vault.getAbstractFileByPath(path);
     if (existing && this.isFile(existing)) {
       await this.vault.modifyBinary(existing, arrayBuffer, { mtime: file.mtime });

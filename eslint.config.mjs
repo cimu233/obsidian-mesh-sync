@@ -17,13 +17,20 @@ export default defineConfig([
       }
     },
     rules: {
-      "obsidianmd/ui/sentence-case": ["warn", { acronyms: ["LAN", "TCP"] }]
+      "obsidianmd/ui/sentence-case": ["warn", { acronyms: ["IP", "LAN", "TCP", "Wi-Fi"] }]
     }
   },
   {
     files: ["src/syncEngine.ts", "src/transport/**/*.ts"],
     rules: {
       "obsidianmd/prefer-window-timers": "off"
+    }
+  },
+  {
+    files: ["src/crypto.ts", "src/protocol.ts", "src/transport/desktopLanTransport.ts"],
+    rules: {
+      "obsidianmd/no-nodejs-modules": "off",
+      "no-undef": "off"
     }
   }
 ]);

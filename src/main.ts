@@ -1,18 +1,19 @@
-import { randomBytes, randomUUID } from "node:crypto";
-import os from "node:os";
 import { Notice, Platform, Plugin, type TAbstractFile, type TFile } from "obsidian";
-import { deriveKey, deriveVaultId } from "./crypto";
 import { ObsidianStorage } from "./obsidianStorage";
 import { LanSyncSettingTab } from "./settings";
 import { SyncEngine } from "./syncEngine";
-import { DesktopLanTransport } from "./transport/desktopLanTransport";
-import type { LanSyncSettings } from "./types";
+import { MobileWebSocketTransport, DesktopWebSocketTransport } from "./transport/webSocketTransport";
+import { TransportHub } from "./transport/transportHub";
+import type { LanSyncSettings, SyncTransport } from "./types";
+import { deriveWebKey, deriveWebVaultId } from "./webCrypto";
 
 const DEFAULT_SETTINGS: LanSyncSettings = {
   enabled: true,
   deviceId: "",
   deviceName: "",
   syncKey: "",
+  desktopHost: "",
+  webSocketPort: 42179,
   tcpPort: 42178,
   discoveryPort: 42177,
   multicastGroup: "239.255.77.77",
@@ -25,6 +26,7 @@ export default class LanSyncPlugin extends Plugin {
   declare settings: LanSyncSettings;
   private engine: SyncEngine | null = null;
   private storage: ObsidianStorage | null = null;
+  private mobileTransport: MobileWebSocketTransport | null = null;
   private statusEl: HTMLElement | null = null;
 
   async onload(): Promise<void> {
@@ -39,11 +41,9 @@ export default class LanSyncPlugin extends Plugin {
     };
     this.registerEvent(this.app.vault.on("create", onChanged));
     this.registerEvent(this.app.vault.on("modify", onChanged));
-
-    if (!Platform.isDesktopApp) {
-      this.statusEl.setText("LAN sync: desktop required");
-      return;
-    }
+    this.registerDomEvent(document, "visibilitychange", () => {
+      if (document.visibilityState === "visible") this.mobileTransport?.reconnectNow();
+    });
     if (this.settings.enabled) await this.startSync();
     else this.statusEl.setText("LAN sync: off");
   }
@@ -59,9 +59,12 @@ export default class LanSyncPlugin extends Plugin {
       ...stored,
       ignoredPrefixes: stored?.ignoredPrefixes ?? DEFAULT_SETTINGS.ignoredPrefixes
     };
-    if (!this.settings.deviceId) this.settings.deviceId = randomUUID();
-    if (!this.settings.deviceName) this.settings.deviceName = os.hostname();
-    if (!this.settings.syncKey) this.settings.syncKey = randomBytes(24).toString("base64url");
+    if (!this.settings.deviceId) this.settings.deviceId = crypto.randomUUID();
+    if (!this.settings.deviceName) this.settings.deviceName = Platform.isMobile ? "Mobile device" : "Desktop device";
+    if (!this.settings.syncKey) {
+      const random = crypto.getRandomValues(new Uint8Array(24));
+      this.settings.syncKey = Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
     await this.saveSettings();
   }
 
@@ -82,20 +85,10 @@ export default class LanSyncPlugin extends Plugin {
 
   private async startSync(): Promise<void> {
     try {
-      const key = deriveKey(this.settings.syncKey);
       const vaultName = this.app.vault.getName();
       const ignoredPrefixes = [this.app.vault.configDir, ...this.settings.ignoredPrefixes];
       this.storage = new ObsidianStorage(this.app.vault, ignoredPrefixes, this.settings.maxFileBytes);
-      const transport = new DesktopLanTransport({
-        deviceId: this.settings.deviceId,
-        deviceName: this.settings.deviceName,
-        vaultId: deriveVaultId(key, vaultName),
-        key,
-        tcpPort: this.settings.tcpPort,
-        discoveryPort: this.settings.discoveryPort,
-        multicastGroup: this.settings.multicastGroup,
-        logger: (message, error) => console.warn(`[Cimu LAN Sync] ${message}`, error ?? "")
-      });
+      const transport = await this.createTransport(vaultName);
       this.engine = new SyncEngine(transport, this.storage, {
         deviceId: this.settings.deviceId,
         debounceMs: this.settings.debounceMs,
@@ -106,7 +99,7 @@ export default class LanSyncPlugin extends Plugin {
       this.engine.on("fileReceived", (path: string) => this.statusEl?.setText(`LAN sync: received ${path}`));
       this.engine.on("errorMessage", (message: string) => this.statusEl?.setText(`LAN sync: ${message}`));
       await this.engine.start();
-      this.statusEl?.setText("LAN sync: scanning");
+      this.statusEl?.setText(Platform.isDesktopApp ? "LAN sync: scanning" : "LAN sync: connecting");
     } catch (error) {
       this.engine = null;
       this.storage = null;
@@ -120,10 +113,46 @@ export default class LanSyncPlugin extends Plugin {
     const engine = this.engine;
     this.engine = null;
     this.storage = null;
+    this.mobileTransport = null;
     if (engine) await engine.stop();
   }
 
   private isTFile(value: TAbstractFile): value is TFile {
     return "stat" in value && "extension" in value;
+  }
+
+  private async createTransport(vaultName: string): Promise<SyncTransport> {
+    const logger = (message: string, error?: unknown): void => console.warn(`[MeshSync] ${message}`, error ?? "");
+    const webKey = await deriveWebKey(this.settings.syncKey);
+    const common = {
+      deviceId: this.settings.deviceId,
+      deviceName: this.settings.deviceName,
+      vaultId: await deriveWebVaultId(webKey, vaultName),
+      key: webKey,
+      port: this.settings.webSocketPort,
+      logger
+    };
+    if (!Platform.isDesktopApp) {
+      this.mobileTransport = new MobileWebSocketTransport({ ...common, host: this.settings.desktopHost });
+      return this.mobileTransport;
+    }
+
+    const [{ deriveKey, deriveVaultId }, { DesktopLanTransport }] = await Promise.all([
+      import("./crypto"),
+      import("./transport/desktopLanTransport")
+    ]);
+    const desktopKey = deriveKey(this.settings.syncKey);
+    const desktopTransport = new DesktopLanTransport({
+      deviceId: this.settings.deviceId,
+      deviceName: this.settings.deviceName,
+      vaultId: deriveVaultId(desktopKey, vaultName),
+      key: desktopKey,
+      tcpPort: this.settings.tcpPort,
+      discoveryPort: this.settings.discoveryPort,
+      multicastGroup: this.settings.multicastGroup,
+      logger
+    });
+    const mobileBridge = new DesktopWebSocketTransport(common);
+    return new TransportHub([desktopTransport, mobileBridge]);
   }
 }

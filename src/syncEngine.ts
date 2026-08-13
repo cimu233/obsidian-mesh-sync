@@ -1,7 +1,6 @@
-import { EventEmitter } from "node:events";
-import { sha256 } from "./crypto";
-import type { DesktopLanTransport } from "./transport/desktopLanTransport";
-import type { FileSummary, SyncMessage, SyncStorage, TransferredFile } from "./types";
+import { SimpleEventEmitter } from "./events";
+import { base64ToBytes, sha256Bytes } from "./webCrypto";
+import type { FileSummary, SyncMessage, SyncStorage, SyncTransport, TransferredFile } from "./types";
 
 export interface SyncEngineOptions {
   deviceId: string;
@@ -10,13 +9,13 @@ export interface SyncEngineOptions {
   logger?: (message: string, error?: unknown) => void;
 }
 
-export class SyncEngine extends EventEmitter {
-  private readonly pending = new Map<string, NodeJS.Timeout>();
+export class SyncEngine extends SimpleEventEmitter {
+  private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly suppressNextHash = new Map<string, string>();
   private started = false;
 
   constructor(
-    private readonly transport: DesktopLanTransport,
+    private readonly transport: SyncTransport,
     private readonly storage: SyncStorage,
     private readonly options: SyncEngineOptions
   ) {
@@ -116,8 +115,8 @@ export class SyncEngine extends EventEmitter {
 
   private async applyRemoteFile(file: TransferredFile): Promise<void> {
     try {
-      const content = Buffer.from(file.contentBase64, "base64");
-      if (content.length !== file.size || file.size > this.options.maxFileBytes || sha256(content) !== file.sha256) {
+      const content = base64ToBytes(file.contentBase64);
+      if (content.length !== file.size || file.size > this.options.maxFileBytes || await sha256Bytes(content) !== file.sha256) {
         throw new Error("Remote file integrity check failed");
       }
       const current = await this.storage.readFile(file.path);

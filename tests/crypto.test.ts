@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { deriveKey, EncryptedCodec, signDiscovery, verifyDiscovery } from "../src/crypto";
 import { PROTOCOL_VERSION, type DiscoveryPacket } from "../src/types";
+import { deriveWebKey, WebEncryptedCodec } from "../src/webCrypto";
 
 describe("encrypted protocol", () => {
   it("round-trips an encrypted message", () => {
@@ -31,5 +32,17 @@ describe("encrypted protocol", () => {
     expect(verifyDiscovery(signed, key)).toBe(true);
     const changed: DiscoveryPacket = { ...signed, tcpPort: 42179 };
     expect(verifyDiscovery(changed, key)).toBe(false);
+  });
+});
+
+describe("mobile encrypted protocol", () => {
+  it("round-trips in Web Crypto and rejects tampering", async () => {
+    const codec = new WebEncryptedCodec(await deriveWebKey("a sufficiently long shared key"));
+    const encoded = await codec.encode({ type: "ping", at: 456 });
+    expect(encoded.includes('"at":456')).toBe(false);
+    expect(await codec.decode(encoded)).toEqual({ type: "ping", at: 456 });
+    const envelope = JSON.parse(encoded) as { iv: string; data: string };
+    envelope.data = `${envelope.data.slice(0, -4)}AAAA`;
+    await expect(codec.decode(JSON.stringify(envelope))).rejects.toThrow();
   });
 });

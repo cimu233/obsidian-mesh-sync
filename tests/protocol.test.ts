@@ -5,7 +5,10 @@ describe("line frame decoder", () => {
   it("handles fragmented and combined frames", () => {
     const decoder = new LineFrameDecoder();
     expect(decoder.push(Buffer.from("fir"))).toEqual([]);
-    expect(decoder.push(Buffer.from("st\nsecond\n"))).toEqual([Buffer.from("first"), Buffer.from("second")]);
+    expect(decoder.push(Buffer.from("st\nsecond\n"))).toEqual([
+      new TextEncoder().encode("first"),
+      new TextEncoder().encode("second")
+    ]);
   });
 
   it("limits untrusted frame size", () => {
