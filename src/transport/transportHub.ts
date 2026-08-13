@@ -30,15 +30,16 @@ export class TransportHub extends SimpleEventEmitter implements SyncTransport {
 
   async start(): Promise<void> {
     for (const transport of this.transports) {
-      transport.on("peerConnected", (peerId: string, deviceName: string) => {
+      transport.on("peerConnected", (peerId: string, deviceName: string, info) => {
         this.routes.set(peerId, transport);
-        this.emit("peerConnected", peerId, deviceName);
+        this.emit("peerConnected", peerId, deviceName, info);
       });
       transport.on("peerDisconnected", (peerId: string) => {
         if (this.routes.get(peerId) === transport) this.routes.delete(peerId);
         this.emit("peerDisconnected", peerId);
       });
       transport.on("message", (peerId: string, message: SyncMessage) => this.emit("message", peerId, message));
+      transport.on("state", (update) => this.emit("state", update));
     }
     await Promise.all(this.transports.map(async (transport) => transport.start()));
   }
@@ -50,6 +51,10 @@ export class TransportHub extends SimpleEventEmitter implements SyncTransport {
 
   send(peerId: string, message: SyncMessage): boolean {
     return this.routes.get(peerId)?.send(peerId, message) ?? false;
+  }
+
+  async waitForDrain(peerId: string): Promise<void> {
+    await this.routes.get(peerId)?.waitForDrain(peerId);
   }
 
   broadcast(message: SyncMessage): number {

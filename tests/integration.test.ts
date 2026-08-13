@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { SyncEngine } from "../src/syncEngine";
 import { DesktopLanTransport } from "../src/transport/desktopLanTransport";
-import type { FileSummary, SyncStorage, TransferredFile } from "../src/types";
+import type { FileSummary, SyncPathFilter, SyncStorage, TransferredFile } from "../src/types";
 import { arrayBufferToBase64, deriveWebKey, sha256Bytes } from "../src/webCrypto";
 
 class MemoryStorage implements SyncStorage {
   readonly files = new Map<string, TransferredFile>();
+
+  isIgnored(): boolean {
+    return false;
+  }
+
+  getFilter(): SyncPathFilter {
+    return { mode: "all", includedPaths: [], excludedPaths: [] };
+  }
 
   async listFiles(): Promise<FileSummary[]> {
     return [...this.files.values()].map(({ path, size, mtime }) => ({ path, size, mtime }));
@@ -17,6 +25,10 @@ class MemoryStorage implements SyncStorage {
 
   async writeFile(file: TransferredFile): Promise<void> {
     this.files.set(file.path, { ...file });
+  }
+
+  async quarantineFile(path: string): Promise<boolean> {
+    return this.files.delete(path);
   }
 
   async setText(path: string, text: string, mtime = Date.now()): Promise<void> {

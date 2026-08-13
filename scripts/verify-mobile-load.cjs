@@ -5,10 +5,20 @@ const loaded = [];
 class Plugin {}
 class PluginSettingTab {}
 class Setting {}
+class ItemView {}
+class WorkspaceLeaf {}
+class Modal {}
+class FuzzySuggestModal {}
+class TFolder {}
 const obsidian = {
   Plugin,
   PluginSettingTab,
   Setting,
+  ItemView,
+  WorkspaceLeaf,
+  Modal,
+  FuzzySuggestModal,
+  TFolder,
   Notice: class {},
   Platform: { isDesktopApp: false, isMobile: true },
   normalizePath: (value) => value

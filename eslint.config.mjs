@@ -17,7 +17,16 @@ export default defineConfig([
       }
     },
     rules: {
-      "obsidianmd/ui/sentence-case": ["warn", { acronyms: ["IP", "LAN", "TCP", "Wi-Fi"] }]
+      "obsidianmd/ui/sentence-case": ["warn", { acronyms: ["IP", "LAN", "TCP", "QR"] }]
+    }
+  },
+  {
+    files: ["src/transport/desktopLanTransport.ts", "src/pairing.ts"],
+    languageOptions: {
+      globals: { require: "readonly" }
+    },
+    rules: {
+      "@typescript-eslint/no-require-imports": "off"
     }
   }
 ]);
