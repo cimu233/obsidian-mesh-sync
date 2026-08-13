@@ -22,6 +22,7 @@ Date: 2026-08-13
 - Production bundle: pass; `main.js` is about 25 KB.
 - Automated suite: 8 tests across Web Crypto, framing, authenticated discovery, desktop transfer, mobile bidirectional transfer, reconnect catch-up, and idle traffic.
 - Mobile bundle load smoke test: pass; desktop Node modules remained lazy.
+- Community release gate: GPL-3.0 detected by GitHub; Release 0.2.1 contains only `main.js` and `manifest.json`; GitHub Actions run 31697055942 built both assets and completed provenance-attestation steps successfully.
 - Actual Obsidian Mac/Windows process pair: pending.
 - Android/iOS hardware runs, deletion propagation, conflict copies, and phone-to-phone transfer: pending or deferred.
 
