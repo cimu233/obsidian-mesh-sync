@@ -36,6 +36,15 @@ export interface ActivityStatus {
   at: number;
 }
 
+export interface ReadingActivityStatus {
+  id: string;
+  direction: TransferDirection;
+  peerName: string;
+  path: string;
+  result: string;
+  at: number;
+}
+
 export interface SyncStatusSnapshot {
   phase: OverallSyncPhase;
   summary: string;
@@ -44,6 +53,7 @@ export interface SyncStatusSnapshot {
   transports: TransportStateUpdate[];
   transfers: TransferSessionStatus[];
   activities: ActivityStatus[];
+  readingActivities: ReadingActivityStatus[];
   lastError?: string;
 }
 
@@ -55,6 +65,7 @@ export class SyncStatusStore extends SimpleEventEmitter {
   private readonly transports = new Map<string, TransportStateUpdate>();
   private readonly transfers = new Map<string, TransferSessionStatus>();
   private activities: ActivityStatus[] = [];
+  private readingActivities: ReadingActivityStatus[] = [];
   private lastError?: string;
 
   getSnapshot(): SyncStatusSnapshot {
@@ -66,6 +77,7 @@ export class SyncStatusStore extends SimpleEventEmitter {
       transports: [...this.transports.values()],
       transfers: [...this.transfers.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, 8),
       activities: [...this.activities],
+      readingActivities: [...this.readingActivities],
       lastError: this.lastError
     };
   }
@@ -112,6 +124,7 @@ export class SyncStatusStore extends SimpleEventEmitter {
     this.peers.clear();
     this.transports.clear();
     this.transfers.clear();
+    this.readingActivities = [];
     this.changed();
   }
 
@@ -133,6 +146,18 @@ export class SyncStatusStore extends SimpleEventEmitter {
     if (session.alreadyResolved + session.completed + session.skipped + session.failed >= session.total) session.finishedAt = Date.now();
     this.transfers.set(id, session);
     this.activities = [{ id: `${Date.now()}:${direction}:${path}`, direction, peerName, path, result, at: Date.now() }, ...this.activities].slice(0, 20);
+    this.changed();
+  }
+
+  recordReadingActivity(direction: TransferDirection, peerName: string, path: string, result: string): void {
+    this.readingActivities = [{
+      id: `${Date.now()}:reading:${direction}:${path}`,
+      direction,
+      peerName,
+      path,
+      result,
+      at: Date.now()
+    }, ...this.readingActivities].slice(0, 20);
     this.changed();
   }
 

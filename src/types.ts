@@ -1,4 +1,41 @@
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
+
+export interface VersionStamp {
+  updatedAt: number;
+  deviceId: string;
+}
+
+export interface VersionedValue<T> extends VersionStamp {
+  value: T;
+}
+
+export type MarkdownViewMode = "source" | "preview";
+
+export interface ScrollPosition {
+  mode: MarkdownViewMode;
+  native: number;
+}
+
+export interface FoldAnchor {
+  kind: "heading" | "list";
+  fingerprint: string;
+  occurrence: number;
+  lineHint: number;
+}
+
+export interface ReadingStateRecord {
+  path: string;
+  scrollByMode: Partial<Record<MarkdownViewMode, VersionedValue<ScrollPosition>>>;
+  folds?: VersionedValue<FoldAnchor[]>;
+  lastAccessedAt: number;
+}
+
+export interface ReadingStateSummary {
+  path: string;
+  sourceScroll?: VersionStamp;
+  previewScroll?: VersionStamp;
+  folds?: VersionStamp;
+}
 
 export interface LanSyncSettings {
   enabled: boolean;
@@ -18,6 +55,7 @@ export interface LanSyncSettings {
   bootstrapPending: boolean;
   bootstrapSource: "desktop" | "mobile";
   tombstones: DeleteTombstone[];
+  readingStates: ReadingStateRecord[];
 }
 
 export interface FileSummary {
@@ -52,6 +90,8 @@ export type SyncMessage =
   | { type: "put"; file: TransferredFile; authoritative?: boolean; transferId?: string; liveChange?: boolean }
   | { type: "fileAck"; transferId: string; path: string; sha256: string; status: FileAckStatus; result: string }
   | { type: "delete"; tombstone: DeleteTombstone }
+  | { type: "readingStateManifest"; states: ReadingStateSummary[]; filter?: SyncPathFilter }
+  | { type: "readingStatePut"; state: ReadingStateRecord; liveChange?: boolean }
   | { type: "ping"; at: number };
 
 export interface DiscoveryPacket {

@@ -12,6 +12,7 @@
 - **加密傳輸 / Encrypted transfer:** 透過持久 TCP 連線傳輸，訊息使用 AES-256-GCM 加密。Uses persistent TCP connections with AES-256-GCM encrypted messages.
 - **離線追趕 / Catch-up:** 手機離開網路期間可以繼續修改；回到電腦所在局域網並恢復 Obsidian 後，自動重連並補齊較新的檔案。A phone can be edited while away, then reconnect and catch up newer files after returning to the desktop LAN and resuming Obsidian.
 - **可視化狀態 / Visible status:** 獨立面板顯示掃描、TCP 連接、加密驗證、已連設備、同步方向、檔案進度與版本決策。A dedicated panel shows discovery, TCP connection, authentication, connected devices, transfer direction, file progress, and version decisions.
+- **閱讀狀態 / Reading state:** 捲動位置與標題／清單展開收起狀態可在裝置間同步；離線裝置重新連線後會自動補齊。Scroll positions and heading/list fold states sync between devices and catch up after reconnecting.
 - **可靠續傳 / Reliable resume:** 接收端逐檔確認，失敗自動重試三次；重新連線後跳過已一致的檔案，進度保留完整總數。The receiver acknowledges every file, failed files retry up to three times, and reconnects skip matching files while preserving whole-job progress.
 - **白名單與黑名單 / Include and exclude filters:** 可只同步選定的單一檔案或資料夾，也可排除任意檔案或資料夾。Synchronize only selected files or folders, and exclude any file or folder from both directions.
 
@@ -23,7 +24,7 @@ The plugin entrypoint supports Obsidian on macOS, Windows, Android, and iOS. A d
 
 ## 手機設定 / Mobile setup
 
-1. 在電腦與手機開啟同名 vault，安裝並啟用相同版本的 MeshSync。0.4.3 使用逐檔確認協議，會拒絕舊協議。
+1. 在電腦與手機開啟同名 vault，安裝並啟用相同版本的 MeshSync。0.5.0 使用閱讀狀態協議 6，會拒絕舊協議。
 2. 電腦打開 MeshSync 狀態面板，點 **Pair mobile**，手動選擇首次同步以電腦或手機為最新基準，再顯示 QR code。
 3. 手機使用系統相機掃描，再在 Obsidian 點 **Pair safely**。Vault、電腦 IP、Port 和 Sync Key 會一次套用。
 4. 首次配對時面板會顯示你指定的基線方向與逐檔結果。基線完成後，插件自動切換成雙向同步；後續無需手動選方向。

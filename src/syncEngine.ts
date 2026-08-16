@@ -1,7 +1,17 @@
 import { SimpleEventEmitter } from "./events";
 import { pathAllowed, portablePathIssue } from "./pathFilter";
+import {
+  mergeReadingState,
+  pruneReadingStates,
+  readingStateFieldsLabel,
+  recordNewerThanSummary,
+  summarizeReadingState,
+  validateReadingStateRecord,
+  validateReadingStateSummary,
+  type ReadingStateField
+} from "./readingState";
 import { base64ToBytes, sha256Bytes } from "./webCrypto";
-import type { DeleteTombstone, FileAckStatus, FileSummary, PeerConnectionInfo, SyncMessage, SyncStorage, SyncTransport, TransferredFile, TransportStateUpdate } from "./types";
+import type { DeleteTombstone, FileAckStatus, FileSummary, PeerConnectionInfo, ReadingStateRecord, SyncMessage, SyncStorage, SyncTransport, TransferredFile, TransportStateUpdate } from "./types";
 
 export interface SyncEngineOptions {
   deviceId: string;
@@ -13,6 +23,8 @@ export interface SyncEngineOptions {
   bootstrapSource?: "desktop" | "mobile";
   tombstones?: DeleteTombstone[];
   onTombstonesChanged?: (tombstones: DeleteTombstone[]) => void;
+  readingStates?: ReadingStateRecord[];
+  onReadingStatesChanged?: (states: ReadingStateRecord[]) => void;
   ackTimeoutMs?: number;
 }
 
@@ -22,6 +34,7 @@ export class SyncEngine extends SimpleEventEmitter {
   private readonly lastBroadcastHash = new Map<string, string>();
   private readonly peers = new Map<string, string>();
   private readonly tombstones = new Map<string, DeleteTombstone>();
+  private readonly readingStates = new Map<string, ReadingStateRecord>();
   private readonly incomingPlans = new Map<string, { peerId: string; remaining: number }>();
   private readonly receivedTransferItems = new Set<string>();
   private readonly ackWaiters = new Map<string, { peerId: string; timer: number; resolve: (ack: Extract<SyncMessage, { type: "fileAck" }> | null) => void }>();
@@ -35,6 +48,9 @@ export class SyncEngine extends SimpleEventEmitter {
     super();
     for (const tombstone of options.tombstones ?? []) {
       if (!storage.isIgnored(tombstone.path)) this.tombstones.set(tombstone.path, tombstone);
+    }
+    for (const state of pruneReadingStates(options.readingStates ?? [])) {
+      if (!storage.isIgnored(state.path)) this.readingStates.set(state.path, state);
     }
   }
 
@@ -81,6 +97,7 @@ export class SyncEngine extends SimpleEventEmitter {
 
   notifyLocalDelete(path: string): void {
     if (this.options.allowOutgoingChanges === false || this.storage.isIgnored(path)) return;
+    this.removeReadingState(path);
     const tombstone: DeleteTombstone = { path, deletedAt: Date.now(), deviceId: this.options.deviceId };
     this.tombstones.set(path, tombstone);
     this.persistTombstones();
@@ -90,12 +107,46 @@ export class SyncEngine extends SimpleEventEmitter {
     }
   }
 
+  notifyLocalReadingState(value: ReadingStateRecord): void {
+    const incoming = validateReadingStateRecord(value);
+    if (!incoming) {
+      this.emit("readingStateSkipped", value.path ?? "Unknown note", "", "", "Invalid local reading state", "outgoing");
+      return;
+    }
+    if (this.storage.isIgnored(incoming.path)) {
+      this.emit("readingStateSkipped", incoming.path, "", "", "Note is excluded on this device", "outgoing");
+      return;
+    }
+    const merged = mergeReadingState(this.readingStates.get(incoming.path), incoming);
+    if (!merged.changed) return;
+    this.readingStates.set(incoming.path, merged.record);
+    this.persistReadingStates();
+    if (merged.adopted.length === 0) return;
+    const delta = this.pickReadingStateFields(incoming, merged.adopted);
+    for (const [peerId, peerName] of this.peers) {
+      const sent = this.transport.send(peerId, { type: "readingStatePut", state: delta, liveChange: true });
+      if (sent) this.emit("readingStateSent", incoming.path, peerId, peerName, merged.adopted, readingStateFieldsLabel(merged.adopted));
+      else this.emit("readingStateSkipped", incoming.path, peerId, peerName, "Reading-state send failed; reconnect will retry", "outgoing");
+    }
+  }
+
+  getReadingState(path: string): ReadingStateRecord | undefined {
+    const state = this.readingStates.get(path);
+    return state ? validateReadingStateRecord(state) ?? undefined : undefined;
+  }
+
+  removeReadingState(path: string): void {
+    if (!this.readingStates.delete(path)) return;
+    this.persistReadingStates();
+  }
+
   private readonly onPeerConnected = (peerId: string, deviceName: string, info?: PeerConnectionInfo): void => {
     this.peers.set(peerId, deviceName);
     this.emit("peerCount", this.transport.peerCount);
     this.emit("status", `Connected to ${deviceName}`);
     this.emit("peerConnected", peerId, deviceName, info);
     void this.sendManifest(peerId);
+    this.sendReadingStateManifest(peerId);
   };
 
   private readonly onPeerDisconnected = (peerId: string): void => {
@@ -123,7 +174,60 @@ export class SyncEngine extends SimpleEventEmitter {
     if (message.type === "put") void this.receiveRemoteFile(peerId, message.file, message.authoritative === true, message.transferId, message.liveChange === true);
     if (message.type === "fileAck") this.resolveFileAck(peerId, message);
     if (message.type === "delete") void this.applyRemoteDelete(peerId, message.tombstone);
+    if (message.type === "readingStateManifest") this.reconcileReadingStateManifest(peerId, message);
+    if (message.type === "readingStatePut") this.receiveRemoteReadingState(peerId, message.state, message.liveChange === true);
   };
+
+  private sendReadingStateManifest(peerId: string): void {
+    const states = [...this.readingStates.values()]
+      .filter((state) => !this.storage.isIgnored(state.path))
+      .map(summarizeReadingState);
+    if (!this.transport.send(peerId, { type: "readingStateManifest", states, filter: this.storage.getFilter() })) {
+      this.report("Could not send reading-state manifest");
+    }
+  }
+
+  private reconcileReadingStateManifest(peerId: string, message: Extract<SyncMessage, { type: "readingStateManifest" }>): void {
+    const remote = new Map<string, ReturnType<typeof validateReadingStateSummary>>();
+    for (const value of message.states.slice(0, 5_000)) {
+      const summary = validateReadingStateSummary(value);
+      if (summary) remote.set(summary.path, summary);
+    }
+    const peerName = this.peers.get(peerId) ?? "Device";
+    for (const local of this.readingStates.values()) {
+      if (this.storage.isIgnored(local.path) || (message.filter && !pathAllowed(local.path, message.filter))) continue;
+      const delta = recordNewerThanSummary(local, remote.get(local.path) ?? undefined);
+      if (!delta) continue;
+      const fields = this.fieldsInReadingState(delta);
+      if (this.transport.send(peerId, { type: "readingStatePut", state: delta })) {
+        this.emit("readingStateSent", local.path, peerId, peerName, fields, readingStateFieldsLabel(fields));
+      } else {
+        this.emit("readingStateSkipped", local.path, peerId, peerName, "Catch-up send failed; reconnect will retry", "outgoing");
+        break;
+      }
+    }
+  }
+
+  private receiveRemoteReadingState(peerId: string, value: ReadingStateRecord, liveChange: boolean): void {
+    const peerName = this.peers.get(peerId) ?? "Device";
+    const incoming = validateReadingStateRecord(value);
+    if (!incoming) {
+      this.emit("readingStateSkipped", value.path ?? "Unknown note", peerId, peerName, "Rejected invalid reading state", "incoming");
+      return;
+    }
+    if (this.storage.isIgnored(incoming.path)) {
+      this.emit("readingStateSkipped", incoming.path, peerId, peerName, "Note is excluded on this device", "incoming");
+      return;
+    }
+    const merged = mergeReadingState(this.readingStates.get(incoming.path), incoming);
+    if (!merged.changed || merged.adopted.length === 0) {
+      this.emit("readingStateSkipped", incoming.path, peerId, peerName, "This device already has the same or newer reading state", "incoming");
+      return;
+    }
+    this.readingStates.set(incoming.path, merged.record);
+    this.persistReadingStates();
+    this.emit("readingStateReceived", merged.record, peerId, peerName, merged.adopted, liveChange);
+  }
 
   private async sendManifest(peerId: string): Promise<void> {
     try {
@@ -359,6 +463,7 @@ export class SyncEngine extends SimpleEventEmitter {
     }
     const moved = await this.storage.quarantineFile(tombstone.path, "remote-delete");
     this.tombstones.set(tombstone.path, tombstone);
+    this.removeReadingState(tombstone.path);
     this.persistTombstones();
     this.emit("fileReceived", tombstone.path, peerId, peerName, moved ? "Remote deletion is newer; moved to recovery quarantine" : "Remote deletion recorded; file already absent", moved ? "completed" : "skipped");
   }
@@ -426,6 +531,33 @@ export class SyncEngine extends SimpleEventEmitter {
 
   private persistTombstones(): void {
     this.options.onTombstonesChanged?.([...this.tombstones.values()]);
+  }
+
+  private persistReadingStates(): void {
+    const kept = pruneReadingStates(this.readingStates.values());
+    this.readingStates.clear();
+    for (const state of kept) this.readingStates.set(state.path, state);
+    this.options.onReadingStatesChanged?.(kept);
+  }
+
+  private fieldsInReadingState(state: ReadingStateRecord): ReadingStateField[] {
+    return [
+      ...(state.scrollByMode.source ? ["sourceScroll" as const] : []),
+      ...(state.scrollByMode.preview ? ["previewScroll" as const] : []),
+      ...(state.folds ? ["folds" as const] : [])
+    ];
+  }
+
+  private pickReadingStateFields(state: ReadingStateRecord, fields: ReadingStateField[]): ReadingStateRecord {
+    return {
+      path: state.path,
+      scrollByMode: {
+        ...(fields.includes("sourceScroll") && state.scrollByMode.source ? { source: state.scrollByMode.source } : {}),
+        ...(fields.includes("previewScroll") && state.scrollByMode.preview ? { preview: state.scrollByMode.preview } : {})
+      },
+      ...(fields.includes("folds") && state.folds ? { folds: state.folds } : {}),
+      lastAccessedAt: state.lastAccessedAt
+    };
   }
 
   private report(message: string, error?: unknown): void {

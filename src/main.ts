@@ -7,8 +7,10 @@ import { SyncEngine } from "./syncEngine";
 import { SyncStatusStore, type OverallSyncPhase, type TransferDirection } from "./syncStatus";
 import { MobileWebSocketTransport, DesktopWebSocketTransport } from "./transport/webSocketTransport";
 import { TransportHub } from "./transport/transportHub";
-import type { LanSyncSettings, SyncTransport } from "./types";
+import type { LanSyncSettings, ReadingStateRecord, SyncTransport } from "./types";
 import { deriveWebKey, deriveWebVaultId } from "./webCrypto";
+import { pruneReadingStates } from "./readingState";
+import { ReadingStateController } from "./readingStateController";
 
 const DEFAULT_SETTINGS: LanSyncSettings = {
   enabled: true,
@@ -27,7 +29,8 @@ const DEFAULT_SETTINGS: LanSyncSettings = {
   syncMode: "two-way",
   bootstrapPending: false,
   bootstrapSource: "desktop",
-  tombstones: []
+  tombstones: [],
+  readingStates: []
 };
 
 export default class LanSyncPlugin extends Plugin {
@@ -39,9 +42,11 @@ export default class LanSyncPlugin extends Plugin {
   private statusEl: HTMLElement | null = null;
   private restartPromise: Promise<void> | null = null;
   private startupTimer: number | null = null;
+  private readingStateSaveTimer: number | null = null;
   private runtimeEventsRegistered = false;
   private activeDesktopAddress = "";
   private readonly knownPaths = new Set<string>();
+  private readingStateController: ReadingStateController | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -104,7 +109,8 @@ export default class LanSyncPlugin extends Plugin {
         mode: "all",
         includedPaths: [],
         excludedPaths: stored?.excludedFolders ?? []
-      }
+      },
+      readingStates: pruneReadingStates(Array.isArray(stored?.readingStates) ? stored.readingStates : DEFAULT_SETTINGS.readingStates)
     };
     if (!stored?.syncMode) {
       this.settings.syncMode = Platform.isMobile ? "receive-only" : "two-way";
@@ -167,9 +173,18 @@ export default class LanSyncPlugin extends Plugin {
           this.settings.tombstones = tombstones;
           void this.saveSettings();
         },
+        readingStates: this.settings.readingStates,
+        onReadingStatesChanged: (readingStates) => {
+          this.settings.readingStates = readingStates;
+          this.scheduleReadingStateSave();
+        },
         logger: (message, error) => console.warn(`[Cimu LAN Sync] ${message}`, error ?? "")
       });
       this.engine = nextEngine;
+      this.readingStateController = new ReadingStateController(this.app, nextEngine, this.settings.deviceId, (message) => {
+        this.statusStore.recordReadingActivity("incoming", "Local adapter", "Reading state", message);
+      });
+      this.readingStateController.start();
       this.bindEngineEvents(nextEngine);
       await nextEngine.start();
       if (Platform.isDesktopApp) this.statusStore.setOverall("scanning", "Scanning for devices", "Desktop discovery and the mobile bridge are active. Waiting for an authenticated peer.");
@@ -182,6 +197,8 @@ export default class LanSyncPlugin extends Plugin {
           console.error("[MeshSync] Failed to clean up after startup error", stopError);
         }
       }
+      this.readingStateController?.stop();
+      this.readingStateController = null;
       if (this.engine === nextEngine) this.engine = null;
       this.storage = null;
       const message = error instanceof Error ? error.message : String(error);
@@ -195,10 +212,13 @@ export default class LanSyncPlugin extends Plugin {
     this.statusStore.setOverall("stopping", "Stopping sync", "Closing active peer connections and local listeners.");
     const engine = this.engine;
     this.engine = null;
+    this.readingStateController?.stop();
+    this.readingStateController = null;
     this.storage = null;
     this.mobileTransport = null;
     this.activeDesktopAddress = "";
     this.knownPaths.clear();
+    await this.flushReadingStateSave();
     if (engine) await engine.stop();
     this.statusStore.clearRuntime();
   }
@@ -307,6 +327,16 @@ export default class LanSyncPlugin extends Plugin {
     engine.on("fileReceived", (path: string, peerId: string, name: string, result: string, outcome: "completed" | "skipped" | "failed") => {
       this.statusStore.advanceTransfer(peerId, name, "incoming", path, result, outcome);
     });
+    engine.on("readingStateSent", (path: string, peerId: string, name: string, _fields: unknown, label: string) => {
+      this.statusStore.recordReadingActivity("outgoing", name, path, `Sent ${label}`);
+    });
+    engine.on("readingStateReceived", (state: ReadingStateRecord, peerId: string, name: string, _fields: unknown, _liveChange: boolean) => {
+      this.statusStore.recordReadingActivity("incoming", name, state.path, "Reading state received");
+      void this.readingStateController?.applyRemoteState(state);
+    });
+    engine.on("readingStateSkipped", (path: string, peerId: string, name: string, reason: string, direction: TransferDirection) => {
+      this.statusStore.recordReadingActivity(direction, name || "MeshSync", path, reason);
+    });
     engine.on("errorMessage", (message: string) => this.statusStore.setError(message));
     engine.on("bootstrapComplete", () => {
       this.settings.bootstrapPending = false;
@@ -320,6 +350,21 @@ export default class LanSyncPlugin extends Plugin {
     const snapshot = this.statusStore.getSnapshot();
     this.statusEl?.setText(`MeshSync: ${snapshot.summary}`);
     this.statusEl?.setAttribute("title", `${snapshot.summary}. Click to open connection details.`);
+  }
+
+  private scheduleReadingStateSave(): void {
+    if (this.readingStateSaveTimer !== null) window.clearTimeout(this.readingStateSaveTimer);
+    this.readingStateSaveTimer = window.setTimeout(() => {
+      this.readingStateSaveTimer = null;
+      void this.saveSettings();
+    }, 1_000);
+  }
+
+  private async flushReadingStateSave(): Promise<void> {
+    if (this.readingStateSaveTimer === null) return;
+    window.clearTimeout(this.readingStateSaveTimer);
+    this.readingStateSaveTimer = null;
+    await this.saveSettings();
   }
 
   private async createTransport(vaultName: string): Promise<SyncTransport> {

@@ -1,7 +1,7 @@
 {
   "id": "mesh-sync",
   "name": "MeshSync",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "minAppVersion": "1.8.7",
   "description": "Server-free encrypted LAN sync across desktop and mobile devices, with instant updates and offline catch-up.",
   "author": "Cimu",

@@ -28,4 +28,14 @@ describe("sync status store", () => {
       ["incoming", "Phone", "Added to this device"]
     ]);
   });
+
+  it("records reading-state direction and note separately from file activity", () => {
+    const store = new SyncStatusStore();
+    store.recordReadingActivity("outgoing", "Phone", "notes/read.md", "Sent source scroll");
+    store.recordReadingActivity("incoming", "Phone", "notes/read.md", "Applied folds");
+    expect(store.getSnapshot().readingActivities.map((item) => [item.direction, item.peerName, item.path, item.result])).toEqual([
+      ["incoming", "Phone", "notes/read.md", "Applied folds"],
+      ["outgoing", "Phone", "notes/read.md", "Sent source scroll"]
+    ]);
+  });
 });

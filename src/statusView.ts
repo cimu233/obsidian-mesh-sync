@@ -90,6 +90,7 @@ export class MeshSyncStatusView extends ItemView {
     this.renderConnections(contentEl, snapshot);
     this.renderTransfers(contentEl, snapshot);
     this.renderActivity(contentEl, snapshot);
+    this.renderReadingActivity(contentEl, snapshot);
     this.renderTransports(contentEl, snapshot);
 
     const warning = contentEl.createDiv({ cls: "mesh-sync-warning" });
@@ -157,6 +158,22 @@ export class MeshSyncStatusView extends ItemView {
       row.createSpan({ text: transport.phase, cls: `mesh-sync-badge is-${transport.phase}` });
     }
     if (snapshot.transports.length === 0) section.createDiv({ text: "Transport services have not started.", cls: "mesh-sync-empty" });
+  }
+
+  private renderReadingActivity(container: HTMLElement, snapshot: SyncStatusSnapshot): void {
+    const section = this.createSection(container, "Reading state", `${snapshot.readingActivities.length} recent`);
+    if (snapshot.readingActivities.length === 0) {
+      section.createDiv({ text: "Scroll and fold-state directions will appear here.", cls: "mesh-sync-empty" });
+      return;
+    }
+    for (const activity of snapshot.readingActivities.slice(0, 12)) {
+      const row = section.createDiv({ cls: "mesh-sync-activity" });
+      const line = row.createDiv({ cls: "mesh-sync-activity-label" });
+      line.createEl("strong", { text: directionLabel(activity) });
+      line.createSpan({ text: ` · ${activity.result}`, cls: "mesh-sync-muted" });
+      row.createDiv({ text: activity.path, cls: "mesh-sync-path" });
+      row.createSpan({ text: formatTime(activity.at), cls: "mesh-sync-time" });
+    }
   }
 
   private createSection(container: HTMLElement, title: string, meta: string): HTMLElement {
